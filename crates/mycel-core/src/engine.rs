@@ -557,7 +557,7 @@ impl Engine {
             ram_cap: self.budget.ram_cap(),
             vram_used: self.budget.vram_used(),
             vram_cap: self.budget.vram_cap(),
-            rss: if self.tick % 10 == 0 || self.tick < 3 { rss_bytes() } else { self.stats.load().rss },
+            rss: if self.tick.is_multiple_of(10) || self.tick < 3 { rss_bytes() } else { self.stats.load().rss },
             dropped_rows: self.budget.dropped_rows(),
             dropped_bytes: self.budget.dropped_bytes(),
             threads: self.power.threads(),

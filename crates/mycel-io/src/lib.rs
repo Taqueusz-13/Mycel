@@ -1,3 +1,4 @@
+#![allow(clippy::type_complexity)]
 //! Files. v1 writes and reads Arrow IPC: snapshots out, chunked reading back in, so a file
 //! bigger than RAM can stream through a graph a batch at a time.
 

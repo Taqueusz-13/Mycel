@@ -1,3 +1,4 @@
+#![allow(clippy::manual_range_contains)]
 //! Compute on the graphics card through wgpu (Vulkan). Every buffer is counted against the
 //! graphics memory cap, and work is split into chunks that fit.
 
