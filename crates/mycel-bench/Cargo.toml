@@ -1,0 +1,14 @@
+[package]
+name = "mycel-bench"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mycel-core.workspace = true
+mycel-nodes.workspace = true
+mycel-io.workspace = true
+mycel-gpu.workspace = true
+serde.workspace = true
+toml.workspace = true
+dirs.workspace = true
+arrow-array.workspace = true

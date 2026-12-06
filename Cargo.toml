@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+mycel-core = { path = "crates/mycel-core" }
+mycel-nodes = { path = "crates/mycel-nodes" }
+mycel-io = { path = "crates/mycel-io" }
+mycel-gpu = { path = "crates/mycel-gpu" }
+mycel-bench = { path = "crates/mycel-bench" }
+arrow-array = "60"
+arrow-schema = "60"
+arrow-select = "60"
+arrow-cast = "60"
+arrow-ipc = "60"
+rayon = "1.12"
+crossbeam-channel = "0.5"
+arc-swap = "1.9"
+parking_lot = "0.13"
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+toml = "1.2"
+libc = "0.2"
+wgpu = "30"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+dirs = "7"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11", "clipboard"] }
+egui_plot = "0.39"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,11 @@
+[package]
+name = "mycel-io"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mycel-core.workspace = true
+arrow-ipc.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
+dirs.workspace = true

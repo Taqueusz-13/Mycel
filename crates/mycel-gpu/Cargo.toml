@@ -1,0 +1,10 @@
+[package]
+name = "mycel-gpu"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mycel-core.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
