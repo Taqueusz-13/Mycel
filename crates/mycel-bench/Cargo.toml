@@ -3,6 +3,10 @@ name = "mycel-bench"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "mycel-bench"
+path = "src/main.rs"
+
 [dependencies]
 mycel-core.workspace = true
 mycel-nodes.workspace = true
