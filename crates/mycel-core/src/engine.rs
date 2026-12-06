@@ -94,6 +94,8 @@ pub struct Engine {
     rows_gen_rate: f64,
     rows_proc_rate: f64,
     bytes_rate: f64,
+    /// Bytes a recent tick produced, decaying slowly. Eviction leaves room for this much.
+    tick_bytes_peak: f64,
     total_gen: u64,
     total_proc: u64,
     message: Arc<Mutex<String>>,
@@ -125,6 +127,7 @@ impl Engine {
             rows_gen_rate: 0.0,
             rows_proc_rate: 0.0,
             bytes_rate: 0.0,
+            tick_bytes_peak: 0.0,
             total_gen: 0,
             total_proc: 0,
             message: Arc::new(Mutex::new(String::new())),
@@ -491,6 +494,7 @@ impl Engine {
             bytes_out += s.stat.bytes_out;
         }
         drop(produced);
+        self.tick_bytes_peak = (self.tick_bytes_peak * 0.99).max(bytes_out as f64);
         self.evict();
 
         let tick_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -509,9 +513,12 @@ impl Engine {
     }
 
     /// Drop the oldest held data across all nodes until usage is under the cap minus headroom.
+    /// The headroom fits what a tick produces, so new data is never refused while old data
+    /// is still held.
     fn evict(&mut self) {
         let cap = self.budget.ram_cap();
-        let headroom = (cap / 20).min(256 * crate::MIB);
+        let fixed = (cap / 20).min(256 * crate::MIB);
+        let headroom = fixed.max((self.tick_bytes_peak * 1.25) as u64).min(cap / 2);
         let target = cap.saturating_sub(headroom);
         for _ in 0..1_000_000 {
             if self.budget.ram_used() <= target {
@@ -793,7 +800,8 @@ mod tests {
             &mut self.0
         }
         fn process(&mut self, ctx: &mut Ctx, _: &[Vec<Packet>]) -> Result<Outputs, NodeError> {
-            Ok(vec![ctx.batch(Kind::Table, col(vec![0.5; 10_000])).into_iter().collect()])
+            let n = self.0.i("n") as usize;
+            Ok(vec![ctx.batch(Kind::Table, col(vec![0.5; n])).into_iter().collect()])
         }
     }
 
@@ -823,7 +831,7 @@ mod tests {
             Box::new(Double(Params::new(vec![ParamSpec::boolean("fail", "Fail", false)])))
         });
         r.register("hoard", "test", "", || Box::new(Hoard(Params::new(vec![]), VecDeque::new())));
-        r.register("big", "test", "", || Box::new(Big(Params::new(vec![]))));
+        r.register("big", "test", "", || Box::new(Big(Params::new(vec![ParamSpec::int("n", "n", 1, 1 << 30, 10_000)]))));
         r.register("gridsink", "test", "", || Box::new(GridSink(Params::new(vec![]))));
         let cfg = EngineConfig { ram_cap: ram, power: Power::Polite, ..Default::default() };
         Engine::new(Arc::new(r), cfg)
@@ -879,6 +887,23 @@ mod tests {
             assert!(e.budget().ram_used() <= cap);
         }
         assert!(e.budget().dropped_rows() > 0);
+    }
+
+    #[test]
+    fn full_cap_drops_old_data_not_new() {
+        let cap = 1024 * 1024;
+        let mut e = engine(cap);
+        let b = e.add_node("big", [0.0; 2]).unwrap();
+        // 240 KB a tick against a 1 MB cap: more than the fixed headroom.
+        e.set_param(b, "n", ParamValue::I(30_000)).unwrap();
+        let h = e.add_node("hoard", [0.0; 2]).unwrap();
+        e.connect(EdgeDesc::new(b, 0, h, 0)).unwrap();
+        for i in 0..60 {
+            e.step(0.016);
+            if i > 2 {
+                assert_eq!(e.stats().node(b).unwrap().dropped, 0, "tick {i}: the source was refused while old data was held");
+            }
+        }
     }
 
     #[test]
