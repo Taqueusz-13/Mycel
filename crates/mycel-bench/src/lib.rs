@@ -1,3 +1,4 @@
+#![allow(clippy::type_complexity, clippy::needless_range_loop)]
 //! Fixed benchmark suites, so each version of Mycel can be compared with the last.
 //! Results are appended to `~/.local/share/mycel/bench/history.toml`.
 

@@ -82,6 +82,10 @@ impl GpuContext {
         Ok(Arc::new(GpuContext { device, queue, name: info.name, pipeline, layout, budget, bufs: Mutex::new(None) }))
     }
 
+    pub fn adapter_name(&self) -> String {
+        self.name.clone()
+    }
+
     fn ensure(&self, slot: &mut Option<DensityBufs>, points: u64, bins: u64) -> Option<()> {
         if let Some(b) = slot
             && b.points >= points

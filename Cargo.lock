@@ -1599,6 +1599,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "eframe",
+ "egui",
  "egui_plot",
  "mycel-bench",
  "mycel-core",

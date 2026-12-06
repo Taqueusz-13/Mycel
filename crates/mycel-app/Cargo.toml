@@ -14,6 +14,7 @@ mycel-io.workspace = true
 mycel-gpu.workspace = true
 mycel-bench.workspace = true
 eframe.workspace = true
+egui = "0.38"
 egui_plot.workspace = true
 serde.workspace = true
 ron.workspace = true
