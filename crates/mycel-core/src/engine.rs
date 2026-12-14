@@ -47,6 +47,8 @@ impl Default for EngineConfig {
 #[derive(Clone, Debug)]
 pub enum Command {
     AddNode { type_name: String, pos: [f32; 2] },
+    /// Add a node and set parameters on it in one go (the Import tab uses this).
+    AddNodeWith { type_name: String, pos: [f32; 2], params: Vec<(String, ParamValue)> },
     RemoveNode(u32),
     Connect(EdgeDesc),
     Disconnect(EdgeDesc),
@@ -106,6 +108,9 @@ pub struct Engine {
 impl Engine {
     pub fn new(registry: Arc<Registry>, cfg: EngineConfig) -> Engine {
         let budget = cfg.budget.clone().unwrap_or_else(|| Budget::new(cfg.ram_cap, cfg.vram_cap));
+        if let Some(g) = &cfg.gpu {
+            g.set_polite(cfg.power == Power::Polite);
+        }
         Engine {
             registry,
             slots: Vec::new(),
@@ -295,12 +300,18 @@ impl Engine {
             self.power = p;
             self.pool = p.pool();
         }
+        if let Some(g) = &self.gpu {
+            g.set_polite(p == Power::Polite);
+        }
     }
 
     /// Apply a command. Errors are also put in the stats message.
     pub fn apply(&mut self, cmd: Command) -> Result<(), String> {
         let r = match cmd {
             Command::AddNode { type_name, pos } => self.add_node(&type_name, pos).map(|_| ()),
+            Command::AddNodeWith { type_name, pos, params } => self.add_node(&type_name, pos).and_then(|id| {
+                params.into_iter().try_for_each(|(k, v)| self.set_param(id, &k, v))
+            }),
             Command::RemoveNode(id) => {
                 self.remove_node(id);
                 Ok(())
@@ -933,6 +944,21 @@ mod tests {
         let st = e.stats();
         assert_eq!(st.node(d).unwrap().error.as_deref(), Some("asked to fail"));
         assert_eq!(st.tick, 2);
+    }
+
+    #[test]
+    fn add_node_with_sets_params() {
+        let mut e = engine(1 << 30);
+        e.apply(Command::AddNodeWith {
+            type_name: "big".into(),
+            pos: [5.0, 6.0],
+            params: vec![("n".into(), ParamValue::I(77))],
+        })
+        .unwrap();
+        let g = e.graph_desc();
+        assert_eq!(g.nodes.len(), 1);
+        assert!(g.nodes[0].params.iter().any(|(k, v)| k == "n" && *v == ParamValue::I(77)));
+        assert!(e.apply(Command::AddNodeWith { type_name: "big".into(), pos: [0.0; 2], params: vec![("nope".into(), ParamValue::I(1))] }).is_err());
     }
 
     #[test]

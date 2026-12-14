@@ -4,7 +4,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use arrow_array::{ArrayRef, UInt32Array};
-use mycel_core::{Ctx, Kind, KindSet, Node, NodeError, Outputs, Packet, ParamSpec, Params, PortSpec, Rng, Ticket, outputs};
+use mycel_core::{
+    Ctx, Kind, KindSet, LiveArray, Node, NodeError, Outputs, Packet, ParamSpec, Params, PortSpec, Rng, Tap, Ticket, outputs,
+};
 
 use crate::basics;
 use crate::sort_algos::{self, ALGOS, Arr, STARTS, Shared, Stopped};
@@ -14,6 +16,53 @@ const OUTS: &[PortSpec] = &[
     PortSpec::new("array", KindSet::of(&[Kind::List])),
     PortSpec::new("progress", KindSet::of(&[Kind::Stream])),
 ];
+
+/// The sorter's array as views see it.
+/// Holds the array weakly, so stopping the sort frees its memory even while a view is open.
+struct LiveSort {
+    s: std::sync::Weak<Shared>,
+    n: usize,
+    algo: &'static str,
+    generation: u64,
+}
+
+impl LiveArray for LiveSort {
+    fn len(&self) -> usize {
+        self.n
+    }
+    fn value(&self, i: usize) -> f32 {
+        self.s.upgrade().map_or(0.0, |s| s.data[i].load(Relaxed) as f32 / self.n.max(1) as f32)
+    }
+    fn sample_into(&self, positions: &[usize], out: &mut [f32]) -> bool {
+        let Some(s) = self.s.upgrade() else { return false };
+        let scale = 1.0 / self.n.max(1) as f32;
+        for (o, &i) in out.iter_mut().zip(positions) {
+            *o = s.data[i].load(Relaxed) as f32 * scale;
+        }
+        true
+    }
+    fn touched(&self) -> Option<[usize; 2]> {
+        let s = self.s.upgrade()?;
+        Some([s.last_read.load(Relaxed) as usize, s.last_write.load(Relaxed) as usize])
+    }
+    fn done(&self) -> bool {
+        self.s.upgrade().is_some_and(|s| s.done.load(Relaxed))
+    }
+    fn label(&self) -> String {
+        self.algo.to_string()
+    }
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        match self.s.upgrade() {
+            Some(s) => vec![("compares", s.compares.load(Relaxed)), ("writes", s.writes.load(Relaxed))],
+            None => Vec::new(),
+        }
+    }
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Holds a large array and sorts it on its own thread at a set speed.
 pub struct Sorter {
@@ -88,6 +137,12 @@ impl Sorter {
                 })
                 .expect("sorter thread"),
         );
+        ctx.publish(Tap::Live(Arc::new(LiveSort {
+            s: Arc::downgrade(&shared),
+            n,
+            algo: ALGOS[algo],
+            generation: GENERATION.fetch_add(1, Relaxed),
+        })));
         self.shared = Some(shared);
         self.ticket = Some(ticket);
         self.started = Instant::now();

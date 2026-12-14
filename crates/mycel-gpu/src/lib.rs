@@ -11,6 +11,8 @@ use wgpu::util::DeviceExt as _;
 
 /// Points sent to the card per dispatch.
 const CHUNK: u64 = 4 * 1024 * 1024;
+/// Under Polite mode: smaller chunks, each finished before the next, so frames get the card.
+const POLITE_CHUNK: u64 = 1024 * 1024;
 
 pub struct GpuContext {
     device: wgpu::Device,
@@ -20,6 +22,7 @@ pub struct GpuContext {
     layout: wgpu::BindGroupLayout,
     budget: Arc<Budget>,
     bufs: Mutex<Option<DensityBufs>>,
+    polite: std::sync::atomic::AtomicBool,
 }
 
 struct DensityBufs {
@@ -66,6 +69,19 @@ impl GpuContext {
             ..Default::default()
         }))
         .map_err(|e| format!("couldn't open {}: {e}", info.name))?;
+        Ok(Self::build(device, queue, info.name, budget))
+    }
+
+    /// Use a device that already exists, such as the window's, so drawing and compute share
+    /// one card context and its memory. Refuses software renderers like `new` does.
+    pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, info: &wgpu::AdapterInfo, budget: Arc<Budget>) -> Result<Arc<GpuContext>, String> {
+        if info.device_type == wgpu::DeviceType::Cpu {
+            return Err(format!("only a software renderer ({}) is available", info.name));
+        }
+        Ok(Self::build(device, queue, info.name.clone(), budget))
+    }
+
+    fn build(device: wgpu::Device, queue: wgpu::Queue, name: String, budget: Arc<Budget>) -> Arc<GpuContext> {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("density"),
             source: wgpu::ShaderSource::Wgsl(include_str!("density.wgsl").into()),
@@ -79,7 +95,7 @@ impl GpuContext {
             cache: None,
         });
         let layout = pipeline.get_bind_group_layout(0);
-        Ok(Arc::new(GpuContext { device, queue, name: info.name, pipeline, layout, budget, bufs: Mutex::new(None) }))
+        Arc::new(GpuContext { device, queue, name, pipeline, layout, budget, bufs: Mutex::new(None), polite: Default::default() })
     }
 
     pub fn adapter_name(&self) -> String {
@@ -128,6 +144,8 @@ impl GpuContext {
     pub fn density_counts(&self, xs: &[f32], ys: &[f32], range: [f32; 4], w: u32, h: u32) -> Option<Vec<u32>> {
         let n = xs.len().min(ys.len());
         let bins = w as u64 * h as u64;
+        let polite = self.polite.load(std::sync::atomic::Ordering::Relaxed);
+        let chunk = if polite { POLITE_CHUNK } else { CHUNK };
         let mut guard = self.bufs.lock().ok()?;
         self.ensure(&mut guard, (n as u64).min(CHUNK), bins)?;
         let b = guard.as_ref()?;
@@ -144,8 +162,8 @@ impl GpuContext {
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.clear_buffer(&b.counts, 0, Some(bins * 4));
         self.queue.submit([enc.finish()]);
-        for start in (0..n).step_by(CHUNK as usize) {
-            let end = (start + CHUNK as usize).min(n);
+        for start in (0..n).step_by(chunk as usize) {
+            let end = (start + chunk as usize).min(n);
             let len = (end - start) as u32;
             self.queue.write_buffer(&b.xs, 0, bytemuck::cast_slice(&xs[start..end]));
             self.queue.write_buffer(&b.ys, 0, bytemuck::cast_slice(&ys[start..end]));
@@ -159,7 +177,10 @@ impl GpuContext {
                 let x = groups.min(65_535);
                 pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
             }
-            self.queue.submit([enc.finish()]);
+            let idx = self.queue.submit([enc.finish()]);
+            if polite {
+                let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(idx), timeout: None });
+            }
         }
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_buffer_to_buffer(&b.counts, 0, &b.readback, 0, bins * 4);
@@ -185,6 +206,9 @@ impl GpuDevice for GpuContext {
     }
     fn density(&self, xs: &[f32], ys: &[f32], range: [f32; 4], w: u32, h: u32) -> Option<Vec<u32>> {
         self.density_counts(xs, ys, range, w, h)
+    }
+    fn set_polite(&self, polite: bool) {
+        self.polite.store(polite, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

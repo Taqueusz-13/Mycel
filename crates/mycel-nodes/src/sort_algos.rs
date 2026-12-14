@@ -17,6 +17,10 @@ pub struct Shared {
     pub unlimited: AtomicBool,
     pub stop: AtomicBool,
     pub done: AtomicBool,
+    /// The last index read and written, refreshed every few thousand operations. Views use
+    /// them to light up where the sort is working.
+    pub last_read: AtomicU64,
+    pub last_write: AtomicU64,
 }
 
 impl Shared {
@@ -29,6 +33,8 @@ impl Shared {
             unlimited: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             done: AtomicBool::new(false),
+            last_read: AtomicU64::new(0),
+            last_write: AtomicU64::new(0),
         }
     }
 }
@@ -42,13 +48,15 @@ pub struct Arr<'a> {
     cmp: u64,
     wr: u64,
     ops: u64,
+    read_at: usize,
+    write_at: usize,
 }
 
 const FLUSH: u64 = 4096;
 
 impl<'a> Arr<'a> {
     pub fn new(s: &'a Shared) -> Arr<'a> {
-        Arr { s, cmp: 0, wr: 0, ops: 0 }
+        Arr { s, cmp: 0, wr: 0, ops: 0, read_at: 0, write_at: 0 }
     }
 
     pub fn len(&self) -> usize {
@@ -66,6 +74,8 @@ impl<'a> Arr<'a> {
     pub fn flush(&mut self) {
         self.s.compares.fetch_add(self.cmp, Relaxed);
         self.s.writes.fetch_add(self.wr, Relaxed);
+        self.s.last_read.store(self.read_at as u64, Relaxed);
+        self.s.last_write.store(self.write_at as u64, Relaxed);
         let spent = self.ops as i64;
         self.cmp = 0;
         self.wr = 0;
@@ -90,12 +100,14 @@ impl<'a> Arr<'a> {
 
     #[inline]
     pub fn get(&mut self, i: usize) -> u32 {
+        self.read_at = i;
         self.s.data[i].load(Relaxed)
     }
 
     #[inline]
     pub fn set(&mut self, i: usize, v: u32) {
         self.wr += 1;
+        self.write_at = i;
         self.op();
         self.s.data[i].store(v, Relaxed);
     }

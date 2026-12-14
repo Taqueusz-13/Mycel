@@ -280,3 +280,68 @@ fn every_registered_node_survives_a_tick_in_an_engine() {
     }
     assert!(st.total_rows_gen > 0);
 }
+
+#[test]
+fn file_source_counts_the_batch_it_holds() {
+    let k = Kit::new(1 << 30);
+    let dir = std::env::temp_dir().join(format!("mycel-file-count-{}", mycel_io::timestamp()));
+    // One big batch of 1M f64 rows, read 1000 rows a tick: most of it waits as a slice.
+    let packets = vec![k.packet(vec![("value", arr_f64(vec![1.0; 1_000_000]))])];
+    mycel_io::write_packets(&dir, "f", &packets).unwrap();
+    drop(packets);
+    let kit = Kit::new(1 << 30);
+    let mut f = file_source::FileSource::new();
+    set(&mut f, "path", ParamValue::T(dir.join("f.arrow").display().to_string()));
+    set(&mut f, "rate", ParamValue::F(1000.0));
+    let (o, _) = kit.run_dt(&mut f, &[], 1.0).unwrap();
+    assert_eq!(o[0][0].rows(), 1000);
+    // The 8 MB batch is held and counted, not just the 8 KB piece that was sent.
+    assert!(f.held_bytes() >= 8_000_000, "held {}", f.held_bytes());
+    assert!(kit.budget.ram_used() >= 8_000_000, "used {}", kit.budget.ram_used());
+    drop(o);
+    drop(f);
+    assert_eq!(kit.budget.ram_used(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn file_source_overrides_kind_shape_and_names() {
+    let k = Kit::new(1 << 30);
+    let dir = std::env::temp_dir().join(format!("mycel-file-override-{}", mycel_io::timestamp()));
+    let packets = vec![k.packet(vec![("time", arr_f64(vec![0.0, 1.0])), ("val", arr_f64(vec![5.0, 6.0]))])];
+    mycel_io::write_packets(&dir, "f", &packets).unwrap();
+    let mut f = file_source::FileSource::new();
+    set(&mut f, "path", ParamValue::T(dir.join("f.arrow").display().to_string()));
+    set(&mut f, "kind", ParamValue::C(2));
+    set(&mut f, "rename", ParamValue::T("time=t, val=value, bad".into()));
+    let (o, _) = k.run_dt(&mut f, &[], 1.0).unwrap();
+    assert_eq!(o[0][0].kind, Kind::Stream);
+    assert_eq!(f64col(&o[0][0], "t"), vec![0.0, 1.0]);
+    assert_eq!(f64col(&o[0][0], "value"), vec![5.0, 6.0]);
+    assert_eq!(file_source::parse_shape("64x32"), Some([64, 32]));
+    assert_eq!(file_source::parse_shape(" 8 × 4 "), Some([8, 4]));
+    assert_eq!(file_source::parse_shape("nope"), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sorter_publishes_a_live_handle() {
+    let k = Kit::new(1 << 30);
+    let mut s = sorter::Sorter::new();
+    set(&mut s, "size", ParamValue::I(10_000));
+    set(&mut s, "speed", ParamValue::F(1e10));
+    k.run_dt(&mut s, &[], 0.016).unwrap();
+    let live = match k.taps.get(1).as_deref() {
+        Some(Tap::Live(l)) => l.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(live.len(), 10_000);
+    let mut out = vec![0.0; 3];
+    assert!(live.sample_into(&[0, 5000, 9999], &mut out));
+    assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+    assert_eq!(live.label(), "quicksort");
+    // Stopping the sort frees the array even though the handle lives on.
+    s.shutdown();
+    drop(s);
+    assert!(!live.sample_into(&[0], &mut out));
+}

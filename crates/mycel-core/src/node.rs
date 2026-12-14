@@ -43,6 +43,53 @@ pub trait GpuDevice: Send + Sync {
     fn name(&self) -> String;
     /// Bin points into a `w`×`h` grid over `range` = [xmin, xmax, ymin, ymax].
     fn density(&self, xs: &[f32], ys: &[f32], range: [f32; 4], w: u32, h: u32) -> Option<Vec<u32>>;
+    /// Under Polite mode compute gives the card back to rendering: smaller chunks, and it
+    /// waits for each to finish instead of queueing work ahead of the frame.
+    fn set_polite(&self, _polite: bool) {}
+}
+
+/// A large array that a view can read directly while a node changes it, so drawing runs at
+/// the screen's rate instead of the engine's and never copies the whole array.
+pub trait LiveArray: Send + Sync {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// The value at `i`, scaled to 0..=1.
+    fn value(&self, i: usize) -> f32;
+    /// Read many values at once (scaled to 0..=1). Returns false if the array is gone.
+    fn sample_into(&self, positions: &[usize], out: &mut [f32]) -> bool {
+        for (o, &i) in out.iter_mut().zip(positions) {
+            *o = self.value(i);
+        }
+        true
+    }
+    /// Indices touched most recently (read, written), if the producer tracks them.
+    fn touched(&self) -> Option<[usize; 2]> {
+        None
+    }
+    /// True once the work on the array is finished (a sort is done).
+    fn done(&self) -> bool {
+        false
+    }
+    /// Short label, such as the algorithm's name.
+    fn label(&self) -> String {
+        String::new()
+    }
+    /// Counters to show, such as compares and writes.
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        Vec::new()
+    }
+    /// Changes whenever the array is replaced (a restart), so views can reset.
+    fn generation(&self) -> u64 {
+        0
+    }
+}
+
+impl std::fmt::Debug for dyn LiveArray {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LiveArray({} items)", self.len())
+    }
 }
 
 /// What a chart node hands to the UI.
@@ -51,6 +98,8 @@ pub enum Tap {
     Lines { lines: Vec<(String, Vec<[f64; 2]>)>, style: u8 },
     Grid { w: usize, h: usize, values: Vec<f32>, min: f32, max: f32 },
     Text(String),
+    /// A handle a view reads at frame rate. Published once, not every tick.
+    Live(Arc<dyn LiveArray>),
 }
 
 /// Latest tap per chart node.

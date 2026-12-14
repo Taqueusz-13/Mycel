@@ -24,7 +24,7 @@ pub use budget::{Budget, Pool, Ticket};
 pub use engine::{Command, Engine, EngineConfig, EngineHandle, SnapshotFn};
 pub use graph::{EdgeDesc, GraphDesc, NodeDesc};
 pub use kind::{Kind, KindSet};
-pub use node::{Ctx, GpuDevice, Node, NodeError, Outputs, PortSpec, Tap, Taps, outputs};
+pub use node::{Ctx, GpuDevice, LiveArray, Node, NodeError, Outputs, PortSpec, Tap, Taps, outputs};
 pub use params::{ParamKind, ParamSpec, ParamValue, Params};
 pub use power::Power;
 pub use registry::{NodeInfo, Registry};
