@@ -1,0 +1,13 @@
+[package]
+name = "mycel-view"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mycel-core.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+png = "0.18"

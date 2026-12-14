@@ -13,6 +13,7 @@ mycel-nodes = { path = "crates/mycel-nodes" }
 mycel-io = { path = "crates/mycel-io" }
 mycel-gpu = { path = "crates/mycel-gpu" }
 mycel-bench = { path = "crates/mycel-bench" }
+mycel-view = { path = "crates/mycel-view" }
 arrow-array = "60"
 arrow-schema = "60"
 arrow-select = "60"
