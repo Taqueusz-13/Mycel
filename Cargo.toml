@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 
@@ -32,7 +32,6 @@ pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 dirs = "7"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11", "clipboard"] }
-egui_plot = "0.39"
 
 [profile.release]
 opt-level = 3

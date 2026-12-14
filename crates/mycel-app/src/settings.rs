@@ -12,11 +12,31 @@ pub struct Settings {
     pub power: Power,
     pub tick_hz: f64,
     pub charts_height: f32,
+    /// Bloom, glow and vignette on the views.
+    pub effects: bool,
+    pub bloom: f32,
+    /// Corner brackets and readouts in watch mode.
+    pub hud: bool,
+    pub watch_dir: String,
+    pub watch_auto: bool,
+    pub recent: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { ram_gb: 20.0, vram_gb: 10.0, power: Power::Full, tick_hz: 60.0, charts_height: 360.0 }
+        Settings {
+            ram_gb: 20.0,
+            vram_gb: 10.0,
+            power: Power::Full,
+            tick_hz: 60.0,
+            charts_height: 420.0,
+            effects: true,
+            bloom: 0.22,
+            hud: true,
+            watch_dir: "~/mycel-in".into(),
+            watch_auto: false,
+            recent: Vec::new(),
+        }
     }
 }
 

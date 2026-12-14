@@ -195,3 +195,31 @@ fn views_render_offscreen() {
     check("stream-bars-small", &px);
     assert_eq!(r.view_count(), 3);
 }
+
+#[test]
+fn waterfall_fills_over_time() {
+    let Some((dev, q)) = device() else { return };
+    let mut r = ViewRenderer::new(&dev, FORMAT);
+    let n = 2048u64;
+    let live = Shuffled { v: (0..n).map(|i| AtomicU64::new((i * 2654435761) % n)).collect() };
+    let mut m = SorterModel::default();
+    let mut frames = Vec::new();
+    for k in 0..140u64 {
+        for j in 0..n / 140 {
+            let i = (k * (n / 140) + j) as usize;
+            live.v[i].store(i as u64, Relaxed);
+        }
+        m.update(&live, 400, 1.0 / 30.0);
+        let mut f = ViewFrame::new(9, [400, 300], pal::PANEL, false);
+        m.scene(&mut f, SortStyle::Bars);
+        frames.push(f);
+    }
+    let (px, size) = render(&dev, &q, &mut r, frames);
+    save("waterfall", &px, size);
+    // The top quarter of the waterfall strip should have data in it, not just panel colour.
+    let wf_top = 300 - 66;
+    let row = (wf_top + 6) as usize;
+    let line = &px[row * 400 * 4..(row + 1) * 400 * 4];
+    let bright = line.chunks(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 120).count();
+    assert!(bright > 50, "old rows are empty ({bright} bright pixels)");
+}

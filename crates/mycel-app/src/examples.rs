@@ -50,16 +50,21 @@ pub fn example(i: usize) -> GraphDesc {
                 .node(3, "chart", 560.0, 40.0, &[])
                 .node(4, "sample", 300.0, 260.0, &[("fraction", ParamValue::F(0.001))])
                 .node(5, "chart", 560.0, 260.0, &[("x", t("x")), ("y", t("y")), ("style", ParamValue::C(2))])
+                // A second, looser set: pair it with chart 3 from the view's "+ chart 8" switch.
+                .node(6, "blobs", 40.0, 460.0, &[("rate", ParamValue::F(1e7)), ("clusters", ParamValue::I(3)), ("spread", ParamValue::F(0.14)), ("speed", ParamValue::F(0.7))])
+                .node(7, "density", 300.0, 440.0, &[])
+                .node(8, "chart", 560.0, 440.0, &[])
                 .edge(1, 0, 2, 0)
                 .edge(2, 0, 3, 0)
                 .edge(1, 0, 4, 0)
-                .edge(4, 0, 5, 0);
+                .edge(4, 0, 5, 0)
+                .edge(6, 0, 7, 0)
+                .edge(7, 0, 8, 0);
         }
         2 => {
-            b.node(1, "sorter", 40.0, 60.0, &[])
-                .node(2, "chart", 320.0, 30.0, &[("style", ParamValue::C(3))])
+            // The sorter draws its own view; the chart follows how sorted it is.
+            b.node(1, "sorter", 40.0, 60.0, &[("size", ParamValue::I(2_000_000)), ("speed", ParamValue::F(8e6))])
                 .node(3, "chart", 320.0, 200.0, &[("y", t("sorted")), ("window", ParamValue::F(30.0))])
-                .edge(1, 0, 2, 0)
                 .edge(1, 1, 3, 0);
         }
         3 => {
@@ -83,14 +88,12 @@ pub fn example(i: usize) -> GraphDesc {
                 .node(5, "density", 300.0, 200.0, &[("width", ParamValue::I(1024)), ("height", ParamValue::I(1024))])
                 .node(6, "chart", 540.0, 200.0, &[])
                 .node(7, "sorter", 40.0, 420.0, &[("size", ParamValue::I(10_000_000)), ("speed", ParamValue::F(2e8))])
-                .node(8, "chart", 300.0, 420.0, &[("style", ParamValue::C(3))])
                 .node(9, "field", 40.0, 600.0, &[("width", ParamValue::I(1024)), ("height", ParamValue::I(1024))])
                 .node(10, "chart", 300.0, 600.0, &[])
                 .edge(1, 0, 2, 0)
                 .edge(2, 0, 3, 0)
                 .edge(4, 0, 5, 0)
                 .edge(5, 0, 6, 0)
-                .edge(7, 0, 8, 0)
                 .edge(9, 0, 10, 0);
         }
     }

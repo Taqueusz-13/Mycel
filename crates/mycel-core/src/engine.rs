@@ -55,6 +55,9 @@ pub enum Command {
     SetParam { id: u32, name: String, value: ParamValue },
     MoveNode { id: u32, pos: [f32; 2] },
     LoadGraph(GraphDesc),
+    /// Add a small graph next to what's there. Its node ids are only local to it: each node
+    /// gets a fresh id and its edges are rewired to match.
+    MergeGraph(GraphDesc),
     Clear,
     Pause(bool),
     SetPower(Power),
@@ -284,6 +287,25 @@ impl Engine {
         }
     }
 
+    /// Add `g` alongside the current graph. Returns the new ids in `g`'s node order.
+    pub fn merge(&mut self, g: &GraphDesc) -> Result<Vec<u32>, String> {
+        let mut map = HashMap::new();
+        let mut ids = Vec::new();
+        for n in &g.nodes {
+            let id = self.add_node(&n.type_name, n.pos)?;
+            for (k, v) in &n.params {
+                self.set_param(id, k, v.clone())?;
+            }
+            map.insert(n.id, id);
+            ids.push(id);
+        }
+        for e in &g.edges {
+            let (Some(&from), Some(&to)) = (map.get(&e.from), map.get(&e.to)) else { return Err("edge to a node not in the graph".into()) };
+            self.connect(EdgeDesc::new(from, e.from_port, to, e.to_port))?;
+        }
+        Ok(ids)
+    }
+
     pub fn graph_desc(&self) -> GraphDesc {
         GraphDesc {
             nodes: self
@@ -333,6 +355,7 @@ impl Engine {
                 self.load(&g);
                 Ok(())
             }
+            Command::MergeGraph(g) => self.merge(&g).map(|_| ()),
             Command::Clear => {
                 self.clear();
                 Ok(())
@@ -697,7 +720,7 @@ impl Drop for EngineHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Kind, KindSet, Node, NodeError, Outputs, ParamSpec, Params, PortSpec, outputs};
+    use crate::{Kind, KindSet, Node, NodeDesc, NodeError, Outputs, ParamSpec, Params, PortSpec, outputs};
     use arrow_array::{Array, ArrayRef, Float64Array, RecordBatch};
     use std::collections::VecDeque;
 
@@ -959,6 +982,22 @@ mod tests {
         assert_eq!(g.nodes.len(), 1);
         assert!(g.nodes[0].params.iter().any(|(k, v)| k == "n" && *v == ParamValue::I(77)));
         assert!(e.apply(Command::AddNodeWith { type_name: "big".into(), pos: [0.0; 2], params: vec![("nope".into(), ParamValue::I(1))] }).is_err());
+    }
+
+    #[test]
+    fn merge_adds_beside_with_fresh_ids() {
+        let mut e = engine(1 << 30);
+        let s = e.add_node("src", [0.0; 2]).unwrap();
+        let mut g = GraphDesc::default();
+        g.nodes.push(NodeDesc { id: s, type_name: "src".into(), pos: [1.0, 1.0], params: vec![] });
+        g.nodes.push(NodeDesc { id: 99, type_name: "hoard".into(), pos: [2.0, 2.0], params: vec![] });
+        g.edges.push(EdgeDesc::new(s, 0, 99, 0));
+        let ids = e.merge(&g).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(!ids.contains(&s));
+        let d = e.graph_desc();
+        assert_eq!(d.nodes.len(), 3);
+        assert_eq!(d.edges, vec![EdgeDesc::new(ids[0], 0, ids[1], 0)]);
     }
 
     #[test]

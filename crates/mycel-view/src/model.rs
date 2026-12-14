@@ -185,6 +185,8 @@ impl SorterModel {
             return;
         }
         let fx = frame.effects;
+        // Hundreds of tall bars side by side bloom a lot more than a few lines do.
+        frame.bloom *= 0.6;
         let wf_h = (h * 0.22).round().clamp(24.0, 160.0);
         let gap = 10.0;
         let (top, bot) = (8.0, h - wf_h - gap);
@@ -210,9 +212,9 @@ impl SorterModel {
             let heat = if fx { self.heat[i] } else { 0.0 };
             let is_active = self.active.contains(&Some(i));
             let (c, gain) = if is_active {
-                (pal::AMBER, if fx { 2.2 } else { 1.0 })
+                (pal::AMBER, if fx { 1.6 } else { 1.0 })
             } else if heat > 0.02 {
-                (pal::mix(base, pal::AMBER, heat * 0.95), 1.0 + heat * 0.9)
+                (pal::mix(base, pal::AMBER, heat * 0.6), 1.0 + heat * 0.3)
             } else {
                 (base, 1.0)
             };
@@ -221,7 +223,7 @@ impl SorterModel {
                     frame.shapes.push(Shape::rect(x, y, x1, bot, lin(c, 1.0, gain)));
                     if bw >= 2.0 {
                         let cap = pal::mix(c, [1.0; 3], 0.35);
-                        frame.shapes.push(Shape::rect(x, y, x1, y + 2.0, lin(cap, 1.0, if fx { gain * 1.4 } else { 1.0 })));
+                        frame.shapes.push(Shape::rect(x, y, x1, y + 2.0, lin(cap, 1.0, if fx { gain * 1.15 } else { 1.0 })));
                     }
                 }
                 SortStyle::Dots => {
@@ -249,6 +251,8 @@ impl SorterModel {
 /// Line, point and bar views of a `Tap::Lines`. Axis ranges glide, so a fast stream scrolls
 /// smoothly instead of jittering every tick.
 pub struct StreamModel {
+    /// Keep zero as the lowest value shown (sizes, counts, memory).
+    pub floor_zero: bool,
     x0: Smooth,
     x1: Smooth,
     y0: Smooth,
@@ -257,7 +261,7 @@ pub struct StreamModel {
 
 impl Default for StreamModel {
     fn default() -> Self {
-        StreamModel { x0: Smooth::new(10.0), x1: Smooth::new(10.0), y0: Smooth::new(4.0), y1: Smooth::new(4.0) }
+        StreamModel { floor_zero: false, x0: Smooth::new(10.0), x1: Smooth::new(10.0), y0: Smooth::new(4.0), y1: Smooth::new(4.0) }
     }
 }
 
@@ -289,9 +293,13 @@ impl StreamModel {
             ya = ya.min(0.0);
             yb = yb.max(0.0);
         }
+        if self.floor_zero {
+            ya = 0.0;
+        }
         let pad = ((yb - ya) * 0.08).max(1e-9);
+        let lo = if self.floor_zero { 0.0 } else { ya - pad };
         let (x0, x1) = (self.x0.update(xa as f32, dt), self.x1.update(xb.max(xa + 1e-9) as f32, dt));
-        let (y0, y1) = (self.y0.update((ya - pad) as f32, dt), self.y1.update((yb + pad) as f32, dt));
+        let (y0, y1) = (self.y0.update(lo as f32, dt), self.y1.update((yb + pad) as f32, dt));
         let [w, h] = [frame.size[0] as f32, frame.size[1] as f32];
         let [pl, pt, pr, pb] = PLOT_PAD;
         let (pw, ph) = ((w - pl - pr).max(1.0), (h - pt - pb).max(1.0));
@@ -304,6 +312,8 @@ impl StreamModel {
         }
         let fx = frame.effects;
         let cols = pw as usize;
+        // Many overlapping lines would add up to white: thin them out as the count grows.
+        let alpha = (1.6 / (lines.len() as f32).sqrt()).clamp(0.3, 1.0);
         for (si, (_, pts)) in lines.iter().enumerate() {
             let c = pal::SERIES[si % pal::SERIES.len()];
             let thin = lod_minmax(pts, x0 as f64, x1 as f64, cols);
@@ -326,7 +336,7 @@ impl StreamModel {
                 }
                 _ => {
                     for s in thin.windows(2) {
-                        frame.shapes.push(Shape::segment([sx(s[0][0]), sy(s[0][1])], [sx(s[1][0]), sy(s[1][1])], 1.5, lin(c, 1.0, 1.0)));
+                        frame.shapes.push(Shape::segment([sx(s[0][0]), sy(s[0][1])], [sx(s[1][0]), sy(s[1][1])], if alpha < 0.6 { 1.1 } else { 1.5 }, lin(c, alpha, 1.0)));
                     }
                     if let Some(p) = thin.last() {
                         frame.shapes.push(Shape::disc([sx(p[0]), sy(p[1])], 2.6, lin(pal::mix(c, [1.0; 3], 0.3), 1.0, if fx { 2.2 } else { 1.0 })));

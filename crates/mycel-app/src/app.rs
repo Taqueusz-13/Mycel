@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -6,11 +7,18 @@ use mycel_core::{
     Budget, Command, Engine, EngineConfig, EngineHandle, GIB, GpuDevice, GraphDesc, ParamKind, ParamValue, Power, Registry,
 };
 
-use crate::charts::Charts;
 use crate::editor::Editor;
 use crate::examples;
+use crate::import::Importer;
 use crate::settings::{Settings, graphs_dir};
 use crate::theme::{self, *};
+use crate::views::{ViewOpts, Views};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Graph,
+    Import,
+}
 
 enum Bench {
     Idle,
@@ -23,12 +31,21 @@ pub struct MycelApp {
     reg: Arc<Registry>,
     settings: Settings,
     editor: Editor,
-    charts: Charts,
+    views: Views,
+    importer: Importer,
+    tab: Tab,
+    watch: bool,
+    watch_since: Instant,
     gpu: Option<Arc<dyn GpuDevice>>,
     gpu_note: String,
+    shared_device: bool,
     texts: std::collections::HashMap<(u32, String), String>,
     frame_ms: f64,
+    frame_times: VecDeque<f64>,
+    frame_p99: f64,
+    frame_count: u64,
     last_frame: Instant,
+    import_slot: u32,
     bench: Bench,
     save_name: String,
     show_keys: bool,
@@ -54,10 +71,25 @@ fn gb(b: u64) -> String {
 
 impl MycelApp {
     pub fn new(cc: &eframe::CreationContext) -> MycelApp {
+        theme::fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         let settings = Settings::load_from(&Settings::path());
         let budget = Budget::new((settings.ram_gb * GIB as f64) as u64, (settings.vram_gb * GIB as f64) as u64);
-        let (gpu, gpu_note): (Option<Arc<dyn GpuDevice>>, String) = match mycel_gpu::GpuContext::new(budget.clone()) {
+        // Draw views and run compute on the window's own device when we can: one context, one
+        // pool of graphics memory. Otherwise open a separate one for compute.
+        let mut shared_device = false;
+        let shared = cc.wgpu_render_state.as_ref().map(|rs| {
+            rs.renderer.write().callback_resources.insert(mycel_view::ViewRenderer::new(&rs.device, rs.target_format));
+            mycel_gpu::GpuContext::from_device(rs.device.clone(), rs.queue.clone(), &rs.adapter.get_info(), budget.clone())
+        });
+        let made = match shared {
+            Some(Ok(g)) => {
+                shared_device = true;
+                Ok(g)
+            }
+            _ => mycel_gpu::GpuContext::new(budget.clone()),
+        };
+        let (gpu, gpu_note): (Option<Arc<dyn GpuDevice>>, String) = match made {
             Ok(g) => {
                 let name = g.adapter_name();
                 (Some(g), name)
@@ -84,12 +116,21 @@ impl MycelApp {
             reg,
             settings,
             editor: Editor::default(),
-            charts: Charts::default(),
+            views: Views::default(),
+            importer: Importer::default(),
+            tab: Tab::Graph,
+            watch: false,
+            watch_since: Instant::now(),
             gpu,
             gpu_note,
+            shared_device,
             texts: Default::default(),
             frame_ms: 0.0,
+            frame_times: VecDeque::with_capacity(600),
+            frame_p99: 0.0,
+            frame_count: 0,
             last_frame: Instant::now(),
+            import_slot: 0,
             bench: Bench::Idle,
             save_name: "my graph".into(),
             show_keys: false,
@@ -180,10 +221,28 @@ impl MycelApp {
                     }
                 }
             });
+            ui.separator();
+            if ui.checkbox(&mut self.settings.effects, "effects").on_hover_text("Bloom, glow and vignette on the views").changed() {
+                self.save_settings();
+            }
+            if ui.checkbox(&mut self.settings.hud, "HUD").on_hover_text("Corner brackets and readouts in watch mode").changed() {
+                self.save_settings();
+            }
+            if ui.button(RichText::new("watch").color(AMBER)).on_hover_text("Views only (F). Esc to come back, F11 for fullscreen").clicked() {
+                self.set_watch(ui.ctx(), true);
+            }
             if ui.button("?").clicked() {
                 self.show_keys = !self.show_keys;
             }
         });
+    }
+
+    fn set_watch(&mut self, ctx: &egui::Context, on: bool) {
+        self.watch = on;
+        self.watch_since = Instant::now();
+        if !on {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
     }
 
     fn start_bench(&mut self, send: &mut Vec<Command>) {
@@ -212,15 +271,16 @@ impl MycelApp {
             ui.label(mono(format!("processed {}/s", mycel_bench::human(s.rows_proc_per_s))));
             ui.label(mono(format!("{:.0} MB/s", s.mb_per_s)));
             ui.label(mono(format!("tick {:.2} ms (p50 {:.2}, p99 {:.2})", s.tick_ms, s.tick_p50, s.tick_p99)));
-            ui.label(mono(format!("frame {:.1} ms", self.frame_ms)));
+            ui.label(mono(format!("frame {:.1} ms (p99 {:.1})", self.frame_ms, self.frame_p99)).color(if self.frame_p99 > 6.5 { AMBER } else { TEXT }))
+                .on_hover_text("Time between frames. The 0.2 target is a p99 under 6.5 ms at 165 Hz.");
             let frac = s.ram_used as f32 / s.ram_cap.max(1) as f32;
-            ui.add(egui::ProgressBar::new(frac).desired_width(120.0).fill(if frac > 0.9 { WARN } else { ACCENT }).text(mono(format!("RAM {} / {} GB", gb(s.ram_used), gb(s.ram_cap)))));
-            ui.label(mono(format!("process {} GB", gb(s.rss))));
+            ui.add(egui::ProgressBar::new(frac).desired_width(190.0).fill(if frac > 0.9 { WARN } else { ACCENT }).text(mono(format!("RAM {} / {} GB", gb(s.ram_used), gb(s.ram_cap)))));
+            ui.label(mono(format!("process {} GB", gb(s.rss)))).on_hover_text("What the system says the whole process uses, including the GPU driver and the allocator's spare room");
             ui.label(mono(format!("VRAM {} / {} GB", gb(s.vram_used), gb(s.vram_cap))));
             ui.label(mono(format!("dropped {} rows", mycel_bench::human(s.dropped_rows as f64))).color(if s.dropped_rows > 0 { WARN } else { TEXT }));
             ui.label(mono(format!("{} threads, {}", s.threads, if s.paused { "paused" } else { "running" })));
             ui.label(mono(match &self.gpu {
-                Some(_) => format!("GPU {}", self.gpu_note),
+                Some(_) => format!("GPU {}{}", self.gpu_note, if self.shared_device { " (shared)" } else { "" }),
                 None => "no GPU".into(),
             }))
             .on_hover_text(&self.gpu_note);
@@ -373,45 +433,141 @@ impl eframe::App for MycelApp {
         let dt = now.duration_since(self.last_frame).as_secs_f64() * 1000.0;
         self.frame_ms = if self.frame_ms == 0.0 { dt } else { self.frame_ms * 0.9 + dt * 0.1 };
         self.last_frame = now;
+        if self.frame_times.len() >= 600 {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(dt);
+        self.frame_count += 1;
+        if self.frame_count.is_multiple_of(30) || self.frame_times.len() < 30 {
+            let mut v: Vec<f64> = self.frame_times.iter().copied().collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            self.frame_p99 = v[((v.len() - 1) as f64 * 0.99) as usize];
+        }
         let ctx = ui.ctx().clone();
         let graph = self.engine.graph();
         let stats = self.engine.stats();
         let mut send = Vec::new();
 
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(3.0);
-            self.toolbar(ui, &mut send);
-            ui.add_space(2.0);
-        });
-        egui::Panel::bottom("readout").show(ui, |ui| {
-            ui.add_space(3.0);
-            self.readout(ui);
-            ui.add_space(2.0);
-        });
-        egui::Panel::right("inspector").default_size(320.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui, &graph, &mut send));
-        });
-        let charts_h = egui::Panel::bottom("charts")
-            .resizable(true)
-            .default_size(self.settings.charts_height)
-            .show(ui, |ui| {
-                self.charts.ui(ui, &graph, self.engine.taps());
-                ui.min_rect().height()
-            })
-            .response
-            .rect
-            .height();
-        if (charts_h - self.settings.charts_height).abs() > 2.0 && !ctx.input(|i| i.pointer.any_down()) {
-            self.settings.charts_height = charts_h;
+        // Keys: F for watch mode, Esc to leave it, F11 for fullscreen.
+        let typing = ctx.memory(|m| m.focused().is_some());
+        if !typing {
+            if ctx.input(|i| i.key_pressed(egui::Key::F)) {
+                let on = !self.watch;
+                self.set_watch(&ctx, on);
+            }
+            if self.watch && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.set_watch(&ctx, false);
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        }
+        if self.importer.take_drops(&ctx, &mut self.settings) {
+            self.tab = Tab::Import;
+            self.watch = false;
             self.save_settings();
         }
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-            self.editor.ui(ui, &graph, &self.reg, &stats, &mut send);
-        });
+        {
+            let mut slot = self.import_slot;
+            let right = graph.nodes.iter().map(|n| n.pos[0]).fold(0.0f32, f32::max);
+            let mut next = || {
+                slot += 1;
+                [right + 280.0, 40.0 + (slot % 5) as f32 * 90.0]
+            };
+            self.importer.scan(&self.settings, &graph, &mut send, &mut next);
+            self.import_slot = slot;
+        }
+        let fps = 1000.0 / self.frame_ms.max(0.1);
+        let opts = ViewOpts { effects: self.settings.effects, bloom: self.settings.bloom, hud: self.settings.hud, watch: self.watch, fps, frame_p99: self.frame_p99 };
+
+        if self.watch {
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(18.0)).show(ui, |ui| {
+                self.views.ui(ui, &graph, self.engine.taps(), &stats, opts);
+            });
+            // A quiet hint that fades after a few seconds.
+            let age = self.watch_since.elapsed().as_secs_f32();
+            if age < 4.0 {
+                let a = ((4.0 - age).min(1.0) * 200.0) as u8;
+                let r = ctx.content_rect();
+                ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("watch-hint"))).text(
+                    r.center_bottom() - egui::vec2(0.0, 14.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    "esc to leave  ·  f11 fullscreen",
+                    egui::FontId::monospace(11.0),
+                    egui::Color32::from_rgba_unmultiplied(0x8F, 0x78, 0xBC, a),
+                );
+            }
+        } else {
+            egui::Panel::top("toolbar").show(ui, |ui| {
+                ui.add_space(4.0);
+                self.toolbar(ui, &mut send);
+                ui.add_space(3.0);
+            });
+            egui::Panel::bottom("readout").show(ui, |ui| {
+                ui.add_space(3.0);
+                self.readout(ui);
+                ui.add_space(2.0);
+            });
+            let views_h = egui::Panel::bottom("views")
+                .resizable(true)
+                .default_size(self.settings.charts_height)
+                .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::symmetric(12, 8)))
+                .show(ui, |ui| {
+                    self.views.ui(ui, &graph, self.engine.taps(), &stats, opts);
+                    ui.min_rect().height()
+                })
+                .response
+                .rect
+                .height();
+            if (views_h - self.settings.charts_height).abs() > 2.0 && !ctx.input(|i| i.pointer.any_down()) {
+                self.settings.charts_height = views_h;
+                self.save_settings();
+            }
+            if self.tab == Tab::Graph {
+                egui::Panel::right("inspector").default_size(320.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui, &graph, &mut send));
+                });
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(PANEL)).show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    for (t, name) in [(Tab::Graph, "graph"), (Tab::Import, "import")] {
+                        let on = self.tab == t;
+                        if ui.selectable_label(on, RichText::new(name).color(if on { AMBER } else { DIM })).clicked() {
+                            self.tab = t;
+                        }
+                    }
+                });
+                match self.tab {
+                    Tab::Graph => self.editor.ui(ui, &graph, &self.reg, &stats, &mut send),
+                    Tab::Import => {
+                        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(14, 4)).show(ui, |ui| {
+                            let cap = stats.ram_cap;
+                            let mut slot = self.import_slot;
+                            let right = graph.nodes.iter().map(|n| n.pos[0]).fold(0.0f32, f32::max);
+                            let mut next = || {
+                                slot += 1;
+                                [right + 280.0, 40.0 + (slot % 5) as f32 * 90.0]
+                            };
+                            let before = self.settings.clone();
+                            self.importer.ui(ui, &mut self.settings, cap, &mut send, &mut next);
+                            self.import_slot = slot;
+                            if self.settings != before {
+                                self.save_settings();
+                            }
+                        });
+                    }
+                }
+            });
+        }
 
         if self.show_keys {
             egui::Window::new("how to").open(&mut self.show_keys).show(&ctx, |ui| {
                 for l in [
+                    "F: watch mode (views only); Esc: back; F11: fullscreen",
+                    "drop .arrow files anywhere to import them",
                     "right-click the canvas: add a node",
                     "drag a node's title: move it",
                     "drag from an output dot to an input dot: connect",
@@ -419,7 +575,6 @@ impl eframe::App for MycelApp {
                     "Delete: remove the selected node",
                     "drag empty canvas: pan",
                     "store nodes keep history; snapshot saves it as Arrow files",
-                    "a file node can stream a snapshot (or any .arrow file) back in",
                 ] {
                     ui.label(l);
                 }
